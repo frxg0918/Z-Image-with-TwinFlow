@@ -1,7 +1,7 @@
 export CUDA_VISIBLE_DEVICES=2
 # *[Specify the WANDB API key]
 export WANDB_BASE_URL=https://api.bandw.top
-export WANDB_API_KEY='e93e9915028934cd0ecb2f0863386b4eb7b6abb9'
+export WANDB_API_KEY=''
 
 accelerate launch --main_process_port 51325 \
   ./train.py \
