@@ -106,17 +106,30 @@ class ZImagePipeline(BasePipeline):
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
 
-        # Denoise
+        # Denoise # 对应于模型的两个时间步输入
         self.load_models_to_device(self.in_iteration_models)
         models = {name: getattr(self, name) for name in self.in_iteration_models}
+        # print("self.scheduler.timesteps", self.scheduler.timesteps)
         for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
-            timestep = timestep.unsqueeze(0).to(dtype=self.torch_dtype, device=self.device)
+            # print("before transformation timestep:", timestep) # 
+            timestep = timestep.unsqueeze(0).to(dtype=self.torch_dtype, device=self.device) # 这里的数据类型转换导致数据产生误差, 尝试先不量化
+            # timestep = timestep.unsqueeze(0).to(device=self.device) # 这里的数据类型转换导致数据产生误差, 尝试先不量化
+            
+            # 计算目标时间步（下一个时间步，如果是最后一步则为0）
+            if progress_id + 1 < len(self.scheduler.timesteps):
+                target_timestep = self.scheduler.timesteps[progress_id + 1].unsqueeze(0).to(dtype=timestep.dtype, device=self.device) # 这里的数据类型转换导致数据产生误差, 尝试先不量化
+            else:
+                target_timestep = torch.zeros_like(timestep, dtype=timestep.dtype, device=self.device)
+            # print("timestep, target_timestep: ", timestep, target_timestep) # 这边和上面print scheduler.timesteps对应不上，说明scheduler.timesteps有问题
             noise_pred = self.cfg_guided_model_fn(
                 self.model_fn, cfg_scale,
                 inputs_shared, inputs_posi, inputs_nega,
-                **models, timestep=timestep, progress_id=progress_id
+                **models, timestep=timestep, progress_id=progress_id, target_timestep=target_timestep
             )
             inputs_shared["latents"] = self.step(self.scheduler, progress_id=progress_id, noise_pred=noise_pred, **inputs_shared)
+            # print("inputs_shared['latents'].dtype", inputs_shared["latents"].dtype)
+            # inputs_shared["latents"] = inputs_shared["latents"].to(dtype=self.torch_dtype)
+            # print(f"timestep {timestep} dtype:", timestep.dtype)
         
         # Decode
         self.load_models_to_device(['vae_decoder'])
@@ -238,13 +251,40 @@ def model_fn_z_image(
     dit: ZImageDiT,
     latents=None,
     timestep=None,
+    target_timestep=None,
     prompt_embeds=None,
     use_gradient_checkpointing=False,
     use_gradient_checkpointing_offload=False,
     **kwargs,
 ):
     latents = [rearrange(latents, "B C H W -> C B H W")]
-    timestep = (1000 - timestep) / 1000
+    # timestep = (1000 - timestep) / 1000
+
+    # if target_timestep is None:
+    #     target_timestep = timestep
+    # else:
+    #     target_timestep = (1000 - target_timestep) / 1000
+
+    # 更优雅地处理时间步归一化，支持负数和batch形式
+    def normalize_timestep(t):
+        # 首先将-1000~1000范围映射到-1~1范围
+        normalized = t / 1000.0
+        
+        # 然后根据正负数应用不同的变换
+        # 正数: 0~1 -> 1~0 (1 - normalized)
+        # 负数: -1~0 -> -1~0 (-1 - normalized)
+        result = torch.where(normalized >= 0, 1 - normalized, -1 - normalized)
+        return result
+    
+    if target_timestep is None:
+        target_timestep = timestep
+    
+    timestep = timestep - target_timestep/2
+    timestep = normalize_timestep(timestep)
+    DEBUG = False
+    if DEBUG:
+        print("latents dtype:", latents[0].dtype)
+        print("timestep: ", timestep, "timestep dtype:", timestep.dtype)
     model_output = dit(
         latents,
         timestep,
@@ -252,6 +292,8 @@ def model_fn_z_image(
         use_gradient_checkpointing=use_gradient_checkpointing,
         use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
     )[0][0]
+    if DEBUG:
+        print("dit forward done!")
     model_output = -model_output
     model_output = rearrange(model_output, "C B H W -> B C H W")
     return model_output

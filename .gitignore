@@ -2,6 +2,11 @@
 /models
 /scripts
 /diffusers
+/runs
+/test_images
+/Tongyi-MAI
+/wandb
+/Z-Image
 *.pkl
 *.safetensors
 *.pth
